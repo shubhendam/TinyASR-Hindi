@@ -1,0 +1,86 @@
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+index 2e97db7..7681eeb 100644
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -150,6 +150,10 @@ const char *tinyasr_session_lang(const tinyasr_session *s); /* the model's code
+  * score <= 0 uses the default (1.5). Passing all NULL/empty clears biasing. */
+ void tinyasr_session_set_context(tinyasr_session *s, const char *title, const char *description,
+                                  const char *caption, float score);
++/* The session's Silero VAD speech thresholds instead of the model's (default 0.5 / 0.35): speech starts above vad_on
++ * and ends at or below vad_off; a higher vad_off ends speech, and so the sentence, sooner after the last word. Call
++ * before the first push. Returns 1 if set, 0 if not (NULL, or not 0 <= vad_off <= vad_on <= 1). */
++int tinyasr_session_set_vad(tinyasr_session *s, float vad_on, float vad_off);
+ void tinyasr_session_free(tinyasr_session *s);
+ 
+ /* A recorded file, fed in chunks (16 kHz mono float; lang (exactly one), beam and err as for sessions): only the full-context pass,
+diff --git a/src/ffi.rs b/src/ffi.rs
+index 4d4f8cc..c8122dd 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -486,6 +486,17 @@ pub unsafe extern "C" fn tinyasr_session_set_context(
+     s.s.set_context(&sources, score);
+ }
+ 
++/// The session's Silero VAD speech thresholds instead of the model's: speech starts above `vad_on` and ends at or
++/// below `vad_off`. 1 if set, 0 if not (null session, or not 0 <= vad_off <= vad_on <= 1).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_session_set_vad(s: *mut CSession, vad_on: f32, vad_off: f32) -> i32 {
++    // SAFETY: s is null or came from tinyasr_session_new.
++    let Some(s) = (unsafe { s.as_mut() }) else {
++        return 0;
++    };
++    s.s.set_vad(vad_on, vad_off) as i32
++}
++
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_free(s: *mut CSession) {
+     if !s.is_null() {
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..63cef95 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -265,11 +265,14 @@ pub struct Options {
+     /// Save CPU in live sessions (for low/mid-range devices): run the end-of-turn head once per pause on a shorter
+     /// window, count its time against the re-decode budget, and space out periodic re-decodes.
+     pub low_cpu: bool,
++    /// Live sessions: the Silero VAD speech thresholds (on, off) instead of the model's (default 0.5 / 0.35). A higher
++    /// `off` ends speech sooner after the last word, so sentences are committed sooner.
++    pub vad: Option<(f32, f32)>,
+ }
+ 
+ impl Default for Options {
+     fn default() -> Options {
+-        Options { clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false }
++        Options { clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false, vad: None }
+     }
+ }
+ 
+diff --git a/src/session.rs b/src/session.rs
+index 21ba657..c6303ba 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -168,6 +168,15 @@ impl<'m> Session<'m> {
+     }
+ 
+     /// Feed 16 kHz audio (any length); returns what changed.
++    /// VAD speech thresholds for this session (see `Options::vad`); false (unchanged) unless 0 <= off <= on <= 1.
++    pub fn set_vad(&mut self, on: f32, off: f32) -> bool {
++        if !(0.0..=1.0).contains(&on) || !(0.0..=on).contains(&off) {
++            return false;
++        }
++        self.opt.vad = Some((on, off));
++        true
++    }
++
+     pub fn push(&mut self, x: &[f32]) -> Vec<Event> {
+         let m = self.m;
+         m.with_threads(|| self.push_here(x))
+@@ -537,7 +546,7 @@ impl<'m> Session<'m> {
+             }
+         }
+         // Silero, 32 ms chunks; speech from p > vad_on until p <= vad_off
+-        let (vad_on, vad_off) = (self.m.asr.vad_on, self.m.asr.vad_off);
++        let (vad_on, vad_off) = self.opt.vad.unwrap_or((self.m.asr.vad_on, self.m.asr.vad_off));
+         self.vbuf.extend_from_slice(&f);
+         while self.vbuf.len() >= CHUNK {
+             let p = self.m.vad.chunk(&mut self.vst, &self.vbuf[..CHUNK]);

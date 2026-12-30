@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">TinyASR Hindi</string>
+
+    <string name="load_model">Load model</string>
+    <string name="loading">Loading the model…</string>
+    <string name="start_listening">Start listening</string>
+    <string name="stop_listening">Stop listening</string>
+
+    <string name="ram">RAM used %1$d / %2$d MB</string>
+    <string name="pss">App PSS %1$d MB</string>
+    <string name="model_not_loaded">Model not loaded (hi-mr-ur.tzf, Hindi + English)</string>
+    <string name="model_loaded">Loaded in %1$d ms · took %2$d MB RAM (PSS) · native heap +%3$d MB · %4$d threads</string>
+    <string name="load_failed">Load failed: %1$s</string>
+
+    <string name="listening">Listening… speak Hindi, English or both</string>
+    <string name="mic_denied">Microphone permission denied</string>
+    <string name="mic_error">Could not open the microphone</string>
+    <string name="error">Error: %1$s</string>
+
+    <string name="timing">⏱ %1$d ms after you stopped · final pass %2$d ms · %3$.1f s speech · %4$d ms compute</string>
+    <string name="transcript_hint">Load the model, tap Start listening and speak. Text appears live and is finalized when you pause.</string>
+</resources>

@@ -1,0 +1,4 @@
+# JNI: the native library looks these methods up by name
+-keep class com.example.tg_asr.TinyAsr {
+    native <methods>;
+}

@@ -1,0 +1,87 @@
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+index 7681eeb..85fe2ba 100644
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -154,6 +154,10 @@ void tinyasr_session_set_context(tinyasr_session *s, const char *title, const ch
+  * and ends at or below vad_off; a higher vad_off ends speech, and so the sentence, sooner after the last word. Call
+  * before the first push. Returns 1 if set, 0 if not (NULL, or not 0 <= vad_off <= vad_on <= 1). */
+ int tinyasr_session_set_vad(tinyasr_session *s, float vad_on, float vad_off);
++/* For a model without an end-of-turn head (e.g. hi-mr-ur.tzf): the silence in ms (rounded to 40 ms) that ends a
++ * sentence, instead of 1600. Shorter commits sooner, but splits sentences at shorter pauses. Call before the first
++ * push. Returns 1 if set, 0 if not (NULL, or ms outside 40..10000). */
++int tinyasr_session_set_end_silence(tinyasr_session *s, uint32_t ms);
+ void tinyasr_session_free(tinyasr_session *s);
+ 
+ /* A recorded file, fed in chunks (16 kHz mono float; lang (exactly one), beam and err as for sessions): only the full-context pass,
+diff --git a/src/ffi.rs b/src/ffi.rs
+index c8122dd..67442d2 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -497,6 +497,17 @@ pub unsafe extern "C" fn tinyasr_session_set_vad(s: *mut CSession, vad_on: f32,
+     s.s.set_vad(vad_on, vad_off) as i32
+ }
+ 
++/// For a model without an end-of-turn head: the silence (ms) that ends a sentence instead of 1600. 1 if set, 0 if not
++/// (null session, or ms outside 40..=10000).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_session_set_end_silence(s: *mut CSession, ms: u32) -> i32 {
++    // SAFETY: s is null or came from tinyasr_session_new.
++    let Some(s) = (unsafe { s.as_mut() }) else {
++        return 0;
++    };
++    s.s.set_end_silence(ms) as i32
++}
++
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_free(s: *mut CSession) {
+     if !s.is_null() {
+diff --git a/src/lib.rs b/src/lib.rs
+index 63cef95..d7aec96 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -268,11 +268,14 @@ pub struct Options {
+     /// Live sessions: the Silero VAD speech thresholds (on, off) instead of the model's (default 0.5 / 0.35). A higher
+     /// `off` ends speech sooner after the last word, so sentences are committed sooner.
+     pub vad: Option<(f32, f32)>,
++    /// Live sessions of a model without an end-of-turn head: 40 ms frames of silence that end a sentence instead of
++    /// 40 (1.6 s).
++    pub end_frames: Option<i64>,
+ }
+ 
+ impl Default for Options {
+     fn default() -> Options {
+-        Options { clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false, vad: None }
++        Options { clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false, vad: None, end_frames: None }
+     }
+ }
+ 
+diff --git a/src/session.rs b/src/session.rs
+index c6303ba..f926a87 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -177,6 +177,16 @@ impl<'m> Session<'m> {
+         true
+     }
+ 
++    /// Silence that ends a sentence when the model has no end-of-turn head (see `Options::end_frames`), in ms
++    /// (rounded to 40 ms frames); false (unchanged) unless 40 <= ms <= 10000.
++    pub fn set_end_silence(&mut self, ms: u32) -> bool {
++        if !(40..=10_000).contains(&ms) {
++            return false;
++        }
++        self.opt.end_frames = Some(((ms + 20) / 40) as i64);
++        true
++    }
++
+     pub fn push(&mut self, x: &[f32]) -> Vec<Event> {
+         let m = self.m;
+         m.with_threads(|| self.push_here(x))
+@@ -602,7 +612,7 @@ impl<'m> Session<'m> {
+                 if end {
+                     self.end_sentence();
+                 }
+-            } else if q == if head { 75 } else { 40 } {
++            } else if q == if head { 75 } else { self.opt.end_frames.unwrap_or(40) } {
+                 self.end_sentence();
+             }
+             self.quiet = q - 1;
